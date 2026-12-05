@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:1E3A8A,100:0284C7&height=200&section=header&text=Auditorio%20Forensic%20AI&fontSize=44&fontColor=F8FAFC&desc=Diarización%20Acústica%20Multi-Canal%2C%20DSP%20%2B%20RAG%20Forense%20V2.5%20ULTRA&descSize=16&descColor=BAE6FD" width="100%" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:1E3A8A,100:0284C7&height=200&section=header&text=Auditorio%20Forensic%20AI&fontSize=44&fontColor=F8FAFC&desc=Diarizaci%C3%B3n%20Ac%C3%BAstica%20Multi-Canal%2C%20DSP%20%2B%20RAG%20Forense%20V2.5%20ULTRA&descSize=16&descColor=BAE6FD" width="100%" />
 
 # 🎙️ Auditorio Forensic AI — Diarización Acústica, DSP & Análisis Semántico
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white&style=for-the-badge)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20WebSockets-009688?logo=fastapi&logoColor=white&style=for-the-badge)](https://fastapi.tiangolo.com/) [![Faster-Whisper](https://img.shields.io/badge/ASR-Faster--Whisper-6366F1?style=for-the-badge)](https://github.com/SYSTRAN/faster-whisper) [![PyAnnote](https://img.shields.io/badge/Biometría-PyAnnote%203.1%20%2B%20Húngaro-EC4899?style=for-the-badge)](https://github.com/pyannote/pyannote-audio) [![Ollama](https://img.shields.io/badge/LLM%20Local-Ollama%20RAG-10B981?style=for-the-badge)](https://ollama.com/) [![SciPy](https://img.shields.io/badge/DSP-Butterworth%20%2B%20GCC--PHAT-F59E0B?style=for-the-badge)](https://scipy.org/)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white&style=for-the-badge)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20WebSockets-009688?logo=fastapi&logoColor=white&style=for-the-badge)](https://fastapi.tiangolo.com/) [![Faster-Whisper](https://img.shields.io/badge/ASR-Faster--Whisper-6366F1?style=for-the-badge)](https://github.com/SYSTRAN/faster-whisper) [![PyAnnote](https://img.shields.io/badge/Biometr%C3%ADa-PyAnnote%203.1%20%2B%20H%C3%BAngaro-EC4899?style=for-the-badge)](https://github.com/pyannote/pyannote-audio) [![Ollama](https://img.shields.io/badge/LLM%20Local-Ollama%20RAG-10B981?style=for-the-badge)](https://ollama.com/) [![SciPy](https://img.shields.io/badge/DSP-Butterworth%20%2B%20GCC--PHAT-F59E0B?style=for-the-badge)](https://scipy.org/)
 
 </div>
 
