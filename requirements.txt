@@ -1,0 +1,17 @@
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+websockets>=12.0
+python-multipart>=0.0.9
+python-dotenv>=1.0.1
+psutil>=5.9.8
+nvidia-ml-py>=12.535.133
+numpy>=1.26.4
+scipy>=1.12.0
+pandas==2.2.3
+torch>=2.2.0
+httpx>=0.27.0
+aiofiles>=23.2.1
+pydantic>=2.6.4
+faster-whisper>=1.2.1
+soundfile>=0.14.0
+sounddevice>=0.5.6

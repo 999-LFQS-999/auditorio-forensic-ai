@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>AUDITORIO V2 ULTRA - Nodo Móvil Distribuido</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { background-color: #070a10; color: #f8fafc; font-family: sans-serif; }
+    .pulse-mic { animation: pulse 1.4s infinite; }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 20px rgba(6, 182, 212, 0.45); }
+      50% { transform: scale(1.04); box-shadow: 0 0 35px rgba(6, 182, 212, 0.85); }
+    }
+  </style>
+</head>
+<body class="flex flex-col h-screen p-4 justify-between select-none">
+
+  <header class="text-center pt-1">
+    <div class="inline-flex items-center space-x-2 bg-slate-900 border border-cyan-800/50 px-3 py-1 rounded-full text-xs text-cyan-400 mb-2">
+      <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
+      <span>MALLA ACÚSTICA V2 ULTRA</span>
+    </div>
+    <h1 class="text-lg font-bold text-white">Nodo de Micrófono Inteligente</h1>
+    <p class="text-[11px] text-slate-400">Cancelación de Audio Bleed GCC-PHAT • 16kHz PCM</p>
+  </header>
+
+  <main class="flex flex-col items-center justify-center my-auto space-y-4">
+    <!-- Identificación del Nodo -->
+    <div class="w-full max-w-xs bg-slate-900 border border-slate-800 p-3 rounded-xl space-y-2">
+      <div>
+        <label class="text-[10px] text-slate-400 uppercase font-mono">Nombre de este Dispositivo / Participante:</label>
+        <input type="text" id="nodeLabelInput" value="Celular Participante 1" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-white mt-0.5">
+      </div>
+      <div class="flex justify-between text-[11px] font-mono text-slate-400 pt-1">
+        <span>SNR: <strong id="nodeSnrVal" class="text-emerald-400">-- dB</strong></span>
+        <span>Pitch: <strong id="nodePitchVal" class="text-cyan-400">-- Hz</strong></span>
+      </div>
+    </div>
+
+    <!-- Botón Principal -->
+    <button id="btnMobileMic" class="w-32 h-32 rounded-full bg-slate-800 border-4 border-slate-700 flex flex-col items-center justify-center text-slate-300 transition duration-300 shadow-2xl active:scale-95">
+      <i data-lucide="mic" class="w-10 h-10 mb-1"></i>
+      <span class="text-xs font-bold uppercase tracking-wider" id="micLabel">Transmitir</span>
+    </button>
+
+    <!-- Medidor de Nivel -->
+    <div class="w-64 h-2.5 bg-slate-900 rounded-full border border-slate-800 overflow-hidden">
+      <div id="audioLevelBar" class="h-full bg-cyan-500 rounded-full transition-all duration-75" style="width: 0%"></div>
+    </div>
+
+    <div class="flex items-center space-x-2 text-xs font-mono">
+      <span id="connDot" class="w-2 h-2 rounded-full bg-amber-500"></span>
+      <span id="connStatus" class="text-slate-400">Listo para conectar</span>
+    </div>
+
+    <!-- Transcripción en Vivo -->
+    <div class="w-full max-w-xs bg-slate-900/90 border border-slate-800 p-3 rounded-xl text-center">
+      <span class="text-[10px] text-slate-500 block uppercase font-mono mb-1">Feedback Whisper en Tiempo Real:</span>
+      <p id="mobileLiveText" class="text-xs text-cyan-300 italic font-mono min-h-[34px]">
+        Presiona Transmitir para enviar voz al servidor central.
+      </p>
+    </div>
+  </main>
+
+  <footer class="text-center pb-1 text-[10px] text-slate-500 font-mono">
+    <span>AUDITORIO V2 ULTRA • Luis Fernando Quispe Sullca</span>
+  </footer>
+
+  <script>
+    lucide.createIcons();
+    const nodeId = 'mob_' + Math.random().toString(36).substring(2, 8);
+    let isRecording = false;
+    let ws = null;
+    let audioContext = null;
+    let mediaStream = null;
+    let processor = null;
+
+    const btn = document.getElementById('btnMobileMic');
+    const micLabel = document.getElementById('micLabel');
+    const connDot = document.getElementById('connDot');
+    const connStatus = document.getElementById('connStatus');
+    const audioLevelBar = document.getElementById('audioLevelBar');
+    const mobileLiveText = document.getElementById('mobileLiveText');
+    const nodeLabelInput = document.getElementById('nodeLabelInput');
+    const nodeSnrVal = document.getElementById('nodeSnrVal');
+    const nodePitchVal = document.getElementById('nodePitchVal');
+
+    function connectWS() {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const label = encodeURIComponent(nodeLabelInput.value || 'Movil');
+      const wsUrl = `${proto}//${window.location.host}/stream_audio?node_id=${nodeId}&label=${label}&role=Remoto`;
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        connDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        connStatus.textContent = `Nodo [${nodeId}] Conectado`;
+        connStatus.className = 'text-emerald-400';
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.live_text) mobileLiveText.textContent = data.live_text;
+          if (data.acoustics) {
+            nodeSnrVal.textContent = `${data.acoustics.snr_db} dB`;
+            nodePitchVal.textContent = `${data.acoustics.pitch_f0_hz} Hz`;
+          }
+        } catch (e) {}
+      };
+
+      ws.onclose = () => {
+        connDot.className = 'w-2 h-2 rounded-full bg-red-500';
+        connStatus.textContent = 'Desconectado - Reintentando...';
+        connStatus.className = 'text-red-400';
+      };
+    }
+
+    connectWS();
+
+    btn.addEventListener('click', async () => {
+      if (!isRecording) {
+        await startMobileAudio();
+      } else {
+        stopMobileAudio();
+      }
+    });
+
+    let wakeLock = null;
+
+    function resampleFloat32To16kHz(inputBuffer, inputSampleRate) {
+      if (!inputSampleRate || inputSampleRate === 16000) return inputBuffer;
+      const ratio = inputSampleRate / 16000;
+      const newLength = Math.round(inputBuffer.length / ratio);
+      const result = new Float32Array(newLength);
+      for (let i = 0; i < newLength; i++) {
+        const srcIdx = i * ratio;
+        const idx0 = Math.floor(srcIdx);
+        const idx1 = Math.min(idx0 + 1, inputBuffer.length - 1);
+        const frac = srcIdx - idx0;
+        result[i] = inputBuffer[idx0] * (1 - frac) + inputBuffer[idx1] * frac;
+      }
+      return result;
+    }
+
+    async function startMobileAudio() {
+      try {
+        if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
+        if ('wakeLock' in navigator) {
+          try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+        }
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { sampleRate: 16000, channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        });
+
+        audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+        const source = audioContext.createMediaStreamSource(mediaStream);
+        processor = audioContext.createScriptProcessor(4096, 1, 1);
+        source.connect(processor);
+        processor.connect(audioContext.destination);
+
+        processor.onaudioprocess = (e) => {
+          if (!isRecording || !ws || ws.readyState !== WebSocket.OPEN) return;
+          const inputRaw = e.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < inputRaw.length; i++) sum += inputRaw[i] * inputRaw[i];
+          const rms = Math.sqrt(sum / inputRaw.length);
+          audioLevelBar.style.width = Math.min(100, Math.round(rms * 420)) + '%';
+
+          const resampled = resampleFloat32To16kHz(inputRaw, audioContext.sampleRate);
+          const pcm16 = new Int16Array(resampled.length);
+          for (let i = 0; i < resampled.length; i++) {
+            const s = Math.max(-1, Math.min(1, resampled[i]));
+            pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+          }
+          ws.send(pcm16.buffer);
+        };
+
+        isRecording = true;
+        btn.classList.add('bg-cyan-600', 'border-cyan-400', 'text-white', 'pulse-mic');
+        btn.classList.remove('bg-slate-800', 'border-slate-700', 'text-slate-300');
+        micLabel.textContent = 'En Vivo';
+      } catch (err) {
+        alert('Error al acceder al micrófono: ' + err.message);
+      }
+    }
+
+    function stopMobileAudio() {
+      isRecording = false;
+      if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+      if (processor) processor.disconnect();
+      if (audioContext) audioContext.close();
+      if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+
+      btn.classList.remove('bg-cyan-600', 'border-cyan-400', 'text-white', 'pulse-mic');
+      btn.classList.add('bg-slate-800', 'border-slate-700', 'text-slate-300');
+      micLabel.textContent = 'Transmitir';
+      audioLevelBar.style.width = '0%';
+    }
+  </script>
+</body>
+</html>
