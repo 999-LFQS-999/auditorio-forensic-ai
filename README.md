@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:1E3A8A,100:0284C7&height=200&section=header&text=Auditorio%20Forensic%20AI&fontSize=44&fontColor=F8FAFC&desc=Diarización%20Acústica%20Multi-Canal%2C%20DSP%20%26%20RAG%20Forense%20V2.5%20ULTRA&descSize=16&descColor=BAE6FD" width="100%" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:1E3A8A,100:0284C7&height=200&section=header&text=Auditorio%20Forensic%20AI&fontSize=44&fontColor=F8FAFC&desc=Diarización%20Acústica%20Multi-Canal%2C%20DSP%20%2B%20RAG%20Forense%20V2.5%20ULTRA&descSize=16&descColor=BAE6FD" width="100%" />
 
 # 🎙️ Auditorio Forensic AI — Diarización Acústica, DSP & Análisis Semántico
 
@@ -21,25 +21,25 @@ En audiencias, mesas técnicas y reuniones con múltiples micrófonos, los siste
 ## 🏛️ Arquitectura del Sistema (Pipeline Acústico-Semántico)
 
 ```mermaid
-graph TD
-    subgraph Captura ["CAPTURA DISTRIBUIDA - PCM 16 kHz"]
+flowchart TD
+    subgraph Captura["CAPTURA DISTRIBUIDA - PCM 16 kHz"]
         A["Micrófono Local Master"]
         B["Smartphones en Malla WebSocket (/mobile)"]
     end
 
-    subgraph DSP ["ETAPA 1 Y 2: ACOUSTICS ENGINE"]
+    subgraph DSP["ETAPA 1 Y 2: ACOUSTICS ENGINE"]
         C["DSPEnhancerEngine (Butterworth 85-7600 Hz + Wiener + AGC)"]
         D["AudioBleedSeparatorEngine (GCC-PHAT + TF-Harmonic-SoftMask)"]
     end
 
-    subgraph IA ["ETAPA 3 Y 4: INTELLIGENCE ENGINE"]
+    subgraph IA["ETAPA 3 Y 4: INTELLIGENCE ENGINE"]
         E["Diarization (Macro 2.4s + Micro-VAD 0.30s)"]
         F["Biometrics Open-Set 512D + Algoritmo Húngaro"]
         G["Faster-Whisper Multi-Pasada (Context Carryover)"]
         H["Ollama RAG (qwen2.5:7b-instruct / llama3.2:3b)"]
     end
 
-    subgraph UI ["INTERFAZ FORENSE Y PERSISTENCIA"]
+    subgraph UI["INTERFAZ FORENSE Y PERSISTENCIA"]
         I["SessionManager (Validado contra Path Traversal)"]
         J["Dashboard 3 Paneles + Espectrograma FFT (:8000)"]
     end
