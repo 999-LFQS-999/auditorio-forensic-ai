@@ -1,0 +1,70 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: auditorio_api_v3
+    environment:
+      - AUDITORIO_EMBED_WORKER=0
+      - AUDITORIO_LAZY_MODELS=1
+      - AUDITORIO_VRAM_FLUSH=1
+      - AUDITORIO_SKIP_CUDA_PROBE=0
+      - AUDITORIO_JWT_SECRET=${AUDITORIO_JWT_SECRET:-change-this-production-secret}
+      - OLLAMA_HOST=${OLLAMA_HOST:-http://ollama:11434}
+      - HF_TOKEN=${HF_TOKEN:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - auditorio_data:/app/data_reuniones
+      - auditorio_exports:/app/exports
+      - hf_cache:/root/.cache/huggingface
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: auditorio_worker_v3
+    command: ["python", "-m", "backend.job_worker"]
+    environment:
+      - AUDITORIO_LAZY_MODELS=1
+      - AUDITORIO_VRAM_FLUSH=1
+      - OLLAMA_HOST=${OLLAMA_HOST:-http://ollama:11434}
+      - HF_TOKEN=${HF_TOKEN:-}
+    depends_on:
+      - api
+    volumes:
+      - auditorio_data:/app/data_reuniones
+      - auditorio_exports:/app/exports
+      - hf_cache:/root/.cache/huggingface
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        VITE_APP_MODE: production
+        VITE_API_URL: ""
+    container_name: auditorio_web_v3
+    depends_on:
+      - api
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: auditorio_ollama_v3
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  auditorio_data:
+  auditorio_exports:
+  hf_cache:
+  ollama_models:
