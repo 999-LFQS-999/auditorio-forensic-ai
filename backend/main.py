@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import io
 import os
 import wave
@@ -14,10 +15,31 @@ from backend.config import DATA_DIR, BASE_DIR, SERVER_HOST, SERVER_PORT, SAMPLE_
 from backend.telemetry import get_system_telemetry
 from backend.session_manager import SessionManager
 from backend.audio_manager import AudioManager
+from backend.custody_store import CustodyStore
+from backend.job_worker import PersistentJobWorker
+from backend.api_v3 import create_v3_router
+
+session_manager = SessionManager(base_dir=DATA_DIR)
+audio_manager = AudioManager(session_manager=session_manager)
+custody_store = CustodyStore()
+job_worker = PersistentJobWorker(store=custody_store, session_manager=session_manager, audio_manager=audio_manager)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    custody_store.recover_interrupted_jobs()
+    if os.getenv("AUDITORIO_EMBED_WORKER", "1") == "1":
+        job_worker.start_background()
+    try:
+        yield
+    finally:
+        await job_worker.stop_background()
+
 
 app = FastAPI(
-    title="AUDITORIO V2 ULTRA - Plataforma Forense de Diarización Acústica, DSP y Análisis Semántico",
-    version="2.5.0-ULTRA"
+    title="Auditorio Forensic AI v3.0 - Plataforma On-Premise de Diarización Acústica y Cadena de Custodia",
+    version="3.0.0",
+    lifespan=lifespan,
 )
 
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
@@ -35,8 +57,8 @@ app.add_middleware(
 async def value_error_handler(request: Request, exc: ValueError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
-session_manager = SessionManager(base_dir=DATA_DIR)
-audio_manager = AudioManager(session_manager=session_manager)
+
+app.include_router(create_v3_router(store=custody_store, session_manager=session_manager, audio_manager=audio_manager))
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 
