@@ -56,7 +56,7 @@ class SessionManager:
             "dsp_denoise_activo": True,
             "dsp_agc_activo": True,
             "bleed_suppression_activo": True,
-            "glosario_contextual": "Luis Fernando Quispe Sullca, audiencia, expediente, dictamen, objeción, conformidad",
+            "glosario_contextual": "audiencia, expediente, dictamen, objeción, acuerdo, resolución",
             "origen_audio": "local_mic",
             "fast_test_mode": False
         }

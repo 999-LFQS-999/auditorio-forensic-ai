@@ -1,8 +1,16 @@
 import json
+import time
+import unicodedata
 from datetime import datetime
 from typing import Dict, List, Optional
 import httpx
-from backend.config import OLLAMA_HOST, OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL
+from backend.config import (
+    OLLAMA_HOST,
+    OLLAMA_MODEL,
+    OLLAMA_FALLBACK_MODEL,
+    OLLAMA_KEEP_ALIVE,
+    OLLAMA_NUM_CTX,
+)
 
 STRICT_MINUTES_SYSTEM_PROMPT = """Eres el analista forense y asistente de actas de un juzgado/reunión corporativa. Analiza la siguiente transcripción estructurada con métricas acústicas. Genera un acta formal, profesional y precisa en español dividida en cuatro secciones: '1. Acuerdos Importantes', '2. Puntos Clave de Discusión', '3. Tareas Asignadas' (con responsables) y '4. Análisis Semántico y Tono Conversacional'. Basate estrictamente en la transcripción proporcionada."""
 
@@ -12,20 +20,49 @@ CUSTOM_EXTRACT_PROMPT = """Eres un analista forense. Analiza exclusivamente el e
 
 FORENSIC_RAG_PROMPT = """Eres el Asistente Forense RAG del Sistema AUDITORIO. Responde la pregunta del usuario basándote EXCLUSIVAMENTE en los fragmentos de transcripción de la reunión proporcionados. Cita siempre el segundo exacto [MM:SS] y el nombre del locutor que lo dijo."""
 
+def _normalize_es(text: str) -> str:
+    """Normaliza texto en español removiendo tildes/diacríticos para búsqueda RAG robusta."""
+    nfkd = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
 class OllamaEngine:
     def __init__(self, host: str = OLLAMA_HOST, model: str = OLLAMA_MODEL):
-        self.host = host
+        self.host = host.rstrip("/")
         self.model = model
+        self._client = httpx.Client(timeout=httpx.Timeout(90.0, connect=1.0))
+        self._probe_cache: Optional[bool] = None
+        self._probe_expires_at: float = 0.0
+
+    def is_available(self, force: bool = False) -> bool:
+        """Sondeo rápido (<0.6s) con caché de 15s para evitar esperas de 120s si Ollama está apagado."""
+        now = time.monotonic()
+        if not force and self._probe_cache is not None and now < self._probe_expires_at:
+            return self._probe_cache
+        available = False
+        try:
+            with httpx.Client(timeout=httpx.Timeout(0.6, connect=0.6)) as probe_client:
+                res = probe_client.get(f"{self.host}/api/tags")
+                available = res.status_code == 200
+        except Exception:
+            available = False
+        self._probe_cache = available
+        self._probe_expires_at = now + 15.0
+        return available
 
     def _query_ollama(self, prompt: str, system: Optional[str] = None, json_mode: bool = False) -> Optional[str]:
+        if not self.is_available():
+            return None
         try:
             payload = {
                 "model": self.model,
                 "prompt": prompt,
                 "stream": False,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
                 "options": {
                     "temperature": 0.15,
-                    "top_p": 0.9
+                    "top_p": 0.9,
+                    "num_ctx": OLLAMA_NUM_CTX,
                 }
             }
             if system:
@@ -33,18 +70,18 @@ class OllamaEngine:
             if json_mode:
                 payload["format"] = "json"
 
-            timeout_cfg = httpx.Timeout(120.0, connect=2.0)
-            with httpx.Client(timeout=timeout_cfg) as client:
-                res = client.post(f"{self.host}/api/generate", json=payload)
-                if res.status_code == 200:
-                    return res.json().get("response", "")
+            res = self._client.post(f"{self.host}/api/generate", json=payload)
+            if res.status_code == 200:
+                return res.json().get("response", "")
 
-                if self.model != OLLAMA_FALLBACK_MODEL:
-                    payload["model"] = OLLAMA_FALLBACK_MODEL
-                    res2 = client.post(f"{self.host}/api/generate", json=payload)
-                    if res2.status_code == 200:
-                        return res2.json().get("response", "")
+            if self.model != OLLAMA_FALLBACK_MODEL:
+                payload["model"] = OLLAMA_FALLBACK_MODEL
+                res2 = self._client.post(f"{self.host}/api/generate", json=payload)
+                if res2.status_code == 200:
+                    return res2.json().get("response", "")
         except Exception:
+            self._probe_cache = False
+            self._probe_expires_at = time.monotonic() + 10.0
             return None
         return None
 
@@ -131,30 +168,35 @@ Genera el acta formal completa en las 4 secciones requeridas."""
     def ask_forensic_rag(self, session_id: str, question: str, all_segments: List[dict]) -> dict:
         """
         Asistente Forense RAG: Responde consultas en lenguaje natural sobre todo lo dicho
-        en la reunión, citando segundo exacto y locutor.
+        en la reunión, citando segundo exacto [MM:SS] y locutor, con normalización de tildes.
         """
+        t0 = time.perf_counter()
         if not all_segments:
             return {
                 "question": question,
                 "answer": "Aún no hay bloques transcritos en esta sesión para consultar.",
-                "citations": []
+                "citations": [],
+                "provider": "deterministic_fallback",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
             }
 
-        # Búsqueda de relevancia léxica + semántica sobre los segmentos
-        q_tokens = [t.lower().strip("¿?.,;!") for t in question.split() if len(t) > 2]
+        # Búsqueda de relevancia léxica normalizada (tildes opcionales en español)
+        q_norm = _normalize_es(question)
+        q_tokens = [t.strip("¿?.,;!()[]{}\"'") for t in q_norm.split() if len(t.strip("¿?.,;!()[]{}\"'")) > 2]
         scored_segs = []
         for seg in all_segments:
-            txt_low = seg.get("texto_segmento", "").lower()
-            loc_low = seg.get("locutor", "").lower()
+            txt_low = _normalize_es(seg.get("texto_segmento", ""))
+            loc_low = _normalize_es(seg.get("locutor", ""))
             score = sum(2 for tok in q_tokens if tok in txt_low) + sum(3 for tok in q_tokens if tok in loc_low)
             scored_segs.append((score, seg))
 
         scored_segs.sort(key=lambda x: x[0], reverse=True)
-        top_Matches = [s[1] for s in scored_segs[:8]] if scored_segs else all_segments[:8]
+        matched = [s[1] for s in scored_segs if s[0] > 0][:8]
+        top_matches = matched if matched else [s[1] for s in scored_segs[:6]]
 
         context_lines = []
         citations = []
-        for seg in top_Matches:
+        for seg in top_matches:
             m = int(seg["inicio"] // 60)
             s = int(seg["inicio"] % 60)
             t_label = f"{m:02d}:{s:02d}"
@@ -175,8 +217,8 @@ Pregunta del auditor: {question}
 Responde con precisión citando [MM:SS] y el locutor."""
 
         llm_ans = self._query_ollama(prompt, system=FORENSIC_RAG_PROMPT)
+        provider = "ollama" if llm_ans else "deterministic_fallback"
         if not llm_ans:
-            # Respuesta analítica basada en la evidencia encontrada
             res_lines = [f"**Resultado del Análisis Forense para:** *\"{question}\"*", ""]
             res_lines.append("Se localizaron las siguientes declaraciones relevantes en el expediente acústico:")
             for c in citations[:4]:
@@ -187,6 +229,8 @@ Responde con precisión citando [MM:SS] y el locutor."""
             "question": question,
             "answer": llm_ans.strip(),
             "citations": citations[:5],
+            "provider": provider,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
             "timestamp": datetime.now().isoformat()
         }
 

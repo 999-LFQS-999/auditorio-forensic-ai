@@ -2,6 +2,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from typing import List, Tuple
+from backend.config import AUDITORIO_LAZY_MODELS
+
 
 class DynamicVADCutEngine:
     """
@@ -12,9 +14,14 @@ class DynamicVADCutEngine:
     def __init__(self, sample_rate: int = 16000):
         self.sample_rate = sample_rate
         self.silero_model = None
-        self._init_silero()
+        self._silero_checked = False
+        if not AUDITORIO_LAZY_MODELS:
+            self._init_silero()
 
     def _init_silero(self):
+        if self._silero_checked:
+            return
+        self._silero_checked = True
         try:
             hub_dir = Path(torch.hub.get_dir())
             silero_cache = hub_dir / "snakers4_silero-vad_master"
@@ -41,6 +48,9 @@ class DynamicVADCutEngine:
 
         if len(pcm_data) == 0:
             return 0.0
+
+        if not self._silero_checked and not AUDITORIO_LAZY_MODELS:
+            self._init_silero()
 
         if self.silero_model is not None:
             try:
@@ -154,20 +164,21 @@ class DynamicVADCutEngine:
 
         return regions
 
-    def evaluate_cut(
+    def evaluate_cut_fast(
         self,
-        current_audio_bytes: bytes,
+        total_bytes_len: int,
+        tail_bytes: bytes,
         min_seconds: float = 540.0,
         max_seconds: float = 660.0,
         silence_trigger_seconds: float = 1.2
     ) -> Tuple[bool, str]:
-        total_samples = len(current_audio_bytes) // 2
+        """Evalúa corte dinámico VAD usando solo la longitud total y la cola de 4s (evita copiar el buffer entero)."""
+        total_samples = total_bytes_len // 2
         current_duration = total_samples / self.sample_rate
 
         if current_duration < min_seconds:
             return False, f"Acumulando ({current_duration:.1f}s / {min_seconds:.0f}s mín)"
 
-        tail_bytes = current_audio_bytes[-int(4.0 * self.sample_rate * 2):]
         trailing_silence = self.calculate_trailing_silence_duration(tail_bytes, window_seconds=4.0)
 
         if min_seconds <= current_duration <= max_seconds:
@@ -176,3 +187,19 @@ class DynamicVADCutEngine:
             return False, f"Ventana de corte ({current_duration:.1f}s), esperando pausa natural (silencio={trailing_silence:.2f}s < {silence_trigger_seconds}s)"
 
         return True, f"Corte por límite superior de bloque ({current_duration:.1f}s >= {max_seconds:.0f}s)"
+
+    def evaluate_cut(
+        self,
+        current_audio_bytes: bytes,
+        min_seconds: float = 540.0,
+        max_seconds: float = 660.0,
+        silence_trigger_seconds: float = 1.2
+    ) -> Tuple[bool, str]:
+        tail_bytes = current_audio_bytes[-int(4.0 * self.sample_rate * 2):]
+        return self.evaluate_cut_fast(
+            total_bytes_len=len(current_audio_bytes),
+            tail_bytes=tail_bytes,
+            min_seconds=min_seconds,
+            max_seconds=max_seconds,
+            silence_trigger_seconds=silence_trigger_seconds
+        )

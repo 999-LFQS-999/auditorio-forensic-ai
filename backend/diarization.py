@@ -1,9 +1,11 @@
+import threading
 import wave
 from pathlib import Path
 from typing import Dict, List, Optional
 import numpy as np
 import torch
 from backend.config import (
+    AUDITORIO_LAZY_MODELS,
     CUDA_AVAILABLE,
     HF_TOKEN,
     PYANNOTE_MODEL,
@@ -33,7 +35,27 @@ class DiarizationEngine:
         self.vad = vad or DynamicVADCutEngine()
         self.dsp = dsp or DSPEnhancerEngine()
         self.pipeline = None
-        self._init_pyannote()
+        self._pipeline_checked = False
+        self._pipeline_lock = threading.Lock()
+        if not AUDITORIO_LAZY_MODELS:
+            self.ensure_pipeline_loaded()
+
+    def ensure_pipeline_loaded(self):
+        if self._pipeline_checked:
+            return self.pipeline
+        with self._pipeline_lock:
+            if self._pipeline_checked:
+                return self.pipeline
+            self._pipeline_checked = True
+            self._init_pyannote()
+            return self.pipeline
+
+    def release_vram(self):
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def _init_pyannote(self):
         if not HF_TOKEN:
@@ -68,13 +90,17 @@ class DiarizationEngine:
         used_pyannote = False
 
         # 1. Pipeline neuronal PyAnnote 3.1 pasando tensor en memoria (evita fallo torchcodec/FFmpeg)
+        if HF_TOKEN and not self._pipeline_checked:
+            self.ensure_pipeline_loaded()
+
         if self.pipeline is not None and total_duration >= 0.5:
             try:
                 waveform_tensor = torch.from_numpy(audio_np / 32768.0).unsqueeze(0)
-                diarization_output = self.pipeline({
-                    "waveform": waveform_tensor,
-                    "sample_rate": sample_rate
-                })
+                with self._pipeline_lock:
+                    diarization_output = self.pipeline({
+                        "waveform": waveform_tensor,
+                        "sample_rate": sample_rate
+                    })
                 annotation = getattr(diarization_output, "speaker_diarization", diarization_output)
                 for turn, _, speaker_label in annotation.itertracks(yield_label=True):
                     if (turn.end - turn.start) >= MICRO_INTERRUPTION_MIN_SECONDS:

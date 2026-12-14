@@ -80,10 +80,16 @@ MICRO_INTERRUPTION_MIN_SECONDS = 0.30  # Captura interrupciones rápidas ("Objec
 OVERLAP_MIN_DURATION_SECONDS = 0.25    # Mínimo solapamiento para reportar Audio Bleed / Colisión
 
 # Hardware & Aceleración GPU
-def _detect_working_cuda() -> bool:
-    if not torch.cuda.is_available():
+AUDITORIO_LAZY_MODELS = os.getenv("AUDITORIO_LAZY_MODELS", "1") == "1"
+AUDITORIO_VRAM_FLUSH = os.getenv("AUDITORIO_VRAM_FLUSH", "1") == "1"
+
+
+def detect_working_cuda() -> bool:
+    if os.getenv("AUDITORIO_SKIP_CUDA_PROBE", "0") == "1":
         return False
     try:
+        if not torch.cuda.is_available():
+            return False
         _ = torch.zeros(1, device="cuda").item()
         return True
     except Exception as e:
@@ -91,13 +97,18 @@ def _detect_working_cuda() -> bool:
         return False
 
 
-CUDA_AVAILABLE = _detect_working_cuda()
+def _detect_working_cuda() -> bool:
+    return detect_working_cuda()
+
+
+CUDA_AVAILABLE = detect_working_cuda()
 DEVICE = "cuda" if CUDA_AVAILABLE else "cpu"
 
 # Configuración de Faster-Whisper (Multi-Pasada con Context Carryover)
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "medium" if CUDA_AVAILABLE else "base")
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8_float16" if CUDA_AVAILABLE else "int8")
 WHISPER_TINY_DEVICE = os.getenv("WHISPER_TINY_DEVICE", "cpu")
+WHISPER_BEAM_SIZE = int(os.getenv("WHISPER_BEAM_SIZE", "3"))
 WHISPER_NO_SPEECH_THRESHOLD = 0.60
 WHISPER_LOG_PROB_THRESHOLD = -1.0
 WHISPER_COMPRESSION_RATIO_THRESHOLD = 2.4
@@ -112,7 +123,12 @@ CONFIDENCE_WARNING_THRESHOLD = 0.60 # Palabras < 0.60 se marcan como dudosas (ro
 # Motor Semántico LLM (Ollama Local)
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct")
-OLLAMA_FALLBACK_MODEL = "llama3.2:3b-instruct"
+OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", "llama3.2:3b-instruct")
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "5m")
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
+
+# Persistencia v3 (RBAC, Cadena de Custodia SHA-256 y Cola de Procesamiento)
+CUSTODY_DB_PATH = Path(os.getenv("AUDITORIO_DB_PATH", str(DATA_DIR / "auditorio_v3.db")))
 
 # Red y Malla de Dispositivos
 SERVER_HOST = "0.0.0.0"

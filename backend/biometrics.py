@@ -4,7 +4,13 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy import signal
 from scipy.optimize import linear_sum_assignment
-from backend.config import CUDA_AVAILABLE, SIMILARITY_THRESHOLD, GUEST_CLUSTER_THRESHOLD, HF_TOKEN
+from backend.config import (
+    AUDITORIO_LAZY_MODELS,
+    CUDA_AVAILABLE,
+    SIMILARITY_THRESHOLD,
+    GUEST_CLUSTER_THRESHOLD,
+    HF_TOKEN,
+)
 
 class BiometricsEngine:
     """
@@ -18,8 +24,50 @@ class BiometricsEngine:
     def __init__(self, embedding_dim: int = 512):
         self.embedding_dim = embedding_dim
         self.pyannote_model = None
+        self._pyannote_checked = False
         self.guest_centroids: Dict[str, Dict[str, np.ndarray]] = {}
+        self._mel_filters_cache: Dict[int, np.ndarray] = {}
+
+        # Precalcular matriz DCT-II (40x40) y proyeccion ortogonal QR (512x104) una sola vez
+        n_mels = 40
+        self._dct_basis = np.cos(
+            np.pi * np.arange(n_mels)[:, None] * (np.arange(n_mels) + 0.5) / n_mels
+        ).astype(np.float32)
+        rng = np.random.RandomState(42)
+        proj_matrix = rng.randn(104, self.embedding_dim).astype(np.float32)
+        q, _ = np.linalg.qr(proj_matrix.T)
+        self._proj_q = q.astype(np.float32)
+
+        if not AUDITORIO_LAZY_MODELS:
+            self.ensure_pyannote_loaded()
+
+    def ensure_pyannote_loaded(self):
+        if self._pyannote_checked:
+            return
+        self._pyannote_checked = True
         self._init_pyannote()
+
+    def _get_mel_filters(self, sample_rate: int, n_fft: int = 512, n_mels: int = 40) -> np.ndarray:
+        cached = self._mel_filters_cache.get(sample_rate)
+        if cached is not None:
+            return cached
+        n_bins = n_fft // 2 + 1
+        mel_filters = np.zeros((n_mels, n_bins), dtype=np.float32)
+        low_mel = 2595.0 * np.log10(1.0 + 80.0 / 700.0)
+        high_mel = 2595.0 * np.log10(1.0 + 7600.0 / 700.0)
+        mel_pts = np.linspace(low_mel, high_mel, n_mels + 2)
+        hz_pts = 700.0 * (10.0 ** (mel_pts / 2595.0) - 1.0)
+        bin_pts = np.floor((n_fft + 1) * hz_pts / sample_rate).astype(int)
+        for m in range(1, n_mels + 1):
+            f_m_minus, f_m, f_m_plus = bin_pts[m - 1], bin_pts[m], bin_pts[m + 1]
+            for k in range(max(0, f_m_minus), min(n_bins, f_m)):
+                if f_m > f_m_minus:
+                    mel_filters[m - 1, k] = (k - f_m_minus) / (f_m - f_m_minus)
+            for k in range(max(0, f_m), min(n_bins, f_m_plus)):
+                if f_m_plus > f_m:
+                    mel_filters[m - 1, k] = (f_m_plus - k) / (f_m_plus - f_m)
+        self._mel_filters_cache[sample_rate] = mel_filters
+        return mel_filters
 
     def _init_pyannote(self):
         if not HF_TOKEN:
@@ -52,6 +100,9 @@ class BiometricsEngine:
             vec = np.zeros(self.embedding_dim, dtype=np.float32)
             vec[0] = 1.0
             return vec
+
+        if not self._pyannote_checked and HF_TOKEN:
+            self.ensure_pyannote_loaded()
 
         if self.pyannote_model is not None:
             try:
@@ -100,22 +151,8 @@ class BiometricsEngine:
             vec[0] = 1.0
             return vec
 
-        # 3. Bancos de filtros Mel (40 filtros entre 80 Hz y 7600 Hz)
-        n_mels = 40
-        mel_filters = np.zeros((n_mels, 257), dtype=np.float32)
-        low_mel = 2595.0 * np.log10(1.0 + 80.0 / 700.0)
-        high_mel = 2595.0 * np.log10(1.0 + 7600.0 / 700.0)
-        mel_pts = np.linspace(low_mel, high_mel, n_mels + 2)
-        hz_pts = 700.0 * (10.0 ** (mel_pts / 2595.0) - 1.0)
-        bin_pts = np.floor((n_fft + 1) * hz_pts / sample_rate).astype(int)
-        for m in range(1, n_mels + 1):
-            f_m_minus, f_m, f_m_plus = bin_pts[m - 1], bin_pts[m], bin_pts[m + 1]
-            for k in range(max(0, f_m_minus), min(257, f_m)):
-                if f_m > f_m_minus:
-                    mel_filters[m - 1, k] = (k - f_m_minus) / (f_m - f_m_minus)
-            for k in range(max(0, f_m), min(257, f_m_plus)):
-                if f_m_plus > f_m:
-                    mel_filters[m - 1, k] = (f_m_plus - k) / (f_m_plus - f_m)
+        # 3. Bancos de filtros Mel cacheados (40 filtros entre 80 Hz y 7600 Hz)
+        mel_filters = self._get_mel_filters(sample_rate, n_fft=n_fft, n_mels=40)
 
         mel_energies = np.dot(mel_filters, mag_spec)
         log_mel = np.log(mel_energies + 1e-6)  # [40, T]
@@ -123,9 +160,8 @@ class BiometricsEngine:
         # Normalizar cada frame respecto a su propia media espectral (invariante a volumen)
         log_mel_norm = log_mel - np.mean(log_mel, axis=0, keepdims=True)
 
-        # 4. DCT para obtener MFCC y DESCARTAR estrictamente mfcc[0] (DC de energía)
-        dct_basis = np.cos(np.pi * np.arange(n_mels)[:, None] * (np.arange(n_mels) + 0.5) / n_mels).astype(np.float32)
-        mfcc_all = np.dot(dct_basis, log_mel_norm)
+        # 4. DCT precalculada para obtener MFCC y DESCARTAR estrictamente mfcc[0] (DC de energía)
+        mfcc_all = np.dot(self._dct_basis, log_mel_norm)
         mfcc = mfcc_all[1:25, :]  # 24 coeficientes puros de timbre/tracto vocal (SIN mfcc[0])
 
         # Z-Score interno sobre la forma espectral del locutor
@@ -168,12 +204,8 @@ class BiometricsEngine:
             pitch_block        # 24 dims (altura tonal F0 y brillo espectral)
         ])  # Total: 104 dimensiones balanceadas de media ~0
 
-        # Proyección ortogonal determinista a 512 dimensiones
-        rng = np.random.RandomState(42)
-        proj_matrix = rng.randn(len(raw_vec), self.embedding_dim).astype(np.float32)
-        # Normalizar columnas/filas preservando ángulos exactos (matriz isométrica Q)
-        q, _ = np.linalg.qr(proj_matrix.T)  # [512, 104]
-        embedding_512 = np.dot(q, raw_vec)
+        # Proyección ortogonal determinista precalculada a 512 dimensiones
+        embedding_512 = np.dot(self._proj_q, raw_vec)
 
         norm = np.linalg.norm(embedding_512)
         if norm > 0:

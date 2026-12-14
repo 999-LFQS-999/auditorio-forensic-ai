@@ -52,7 +52,7 @@ class CreateSessionRequest(BaseModel):
     dsp_denoise_activo: Optional[bool] = True
     dsp_agc_activo: Optional[bool] = True
     bleed_suppression_activo: Optional[bool] = True
-    glosario_contextual: Optional[str] = "Luis Fernando Quispe Sullca, audiencia, dictamen, objeción, acuerdo"
+    glosario_contextual: Optional[str] = "audiencia, expediente, dictamen, objeción, acuerdo, resolución"
     fast_test_mode: Optional[bool] = False
 
 class UpdateConfigRequest(BaseModel):

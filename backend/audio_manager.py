@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from backend.config import (
+    AUDITORIO_VRAM_FLUSH,
     SAMPLE_RATE,
     CHANNELS,
     SAMPLE_WIDTH,
@@ -50,6 +51,7 @@ class AudioManager:
 
         self._ram_buffer = bytearray()
         self._lock = asyncio.Lock()
+        self._live_task: Optional[asyncio.Task] = None
 
         self.live_stream_text = ""
         self.last_live_eval_time = 0.0
@@ -125,31 +127,29 @@ class AudioManager:
         async with self._lock:
             self._ram_buffer.extend(chunk_bytes)
             current_bytes_len = len(self._ram_buffer)
+            tail_bytes = bytes(self._ram_buffer[-BYTES_PER_SECOND * 4:])
+            sliding_window_bytes = bytes(self._ram_buffer[-BYTES_PER_SECOND * 5:])
 
         current_duration = current_bytes_len / BYTES_PER_SECOND
         now = time.time()
 
-        # Transcripción Rápida en Vivo cada 2.0s sin bloquear el loop
-        if now - self.last_live_eval_time >= 2.0:
+        # Transcripción Rápida en Vivo coalesced sin bloquear la ingesta WebSocket
+        if now - self.last_live_eval_time >= 2.0 and (self._live_task is None or self._live_task.done()):
             self.last_live_eval_time = now
-            sliding_window_bytes = bytes(self._ram_buffer[-BYTES_PER_SECOND * 5:])
             enrolled_names = list(self.session_manager.get_enrolled_profiles(self.active_session_id).keys())
-            live_txt = await asyncio.to_thread(
-                self.transcription.transcribe_live_stream,
-                sliding_window_bytes,
-                enrolled_names
+            self._live_task = asyncio.create_task(
+                self._run_live_transcribe_bg(sliding_window_bytes, enrolled_names)
             )
-            if live_txt:
-                self.live_stream_text = live_txt
 
-        # Evaluación de Corte Dinámico con VAD
+        # Evaluación de Corte Dinámico con VAD sobre longitud + cola (O(1) memoria)
         is_fast_mode = cfg.get("fast_test_mode", False)
         min_sec = FAST_TEST_MODE_MIN_SECONDS if is_fast_mode else MIN_CHUNK_SECONDS
         max_sec = FAST_TEST_MODE_MAX_SECONDS if is_fast_mode else MAX_CHUNK_SECONDS
         silence_trigger = FAST_TEST_MODE_SILENCE_TRIGGER if is_fast_mode else VAD_SILENCE_TRIGGER_SECONDS
 
-        should_cut, reason = self.vad_engine.evaluate_cut(
-            bytes(self._ram_buffer),
+        should_cut, reason = self.vad_engine.evaluate_cut_fast(
+            total_bytes_len=current_bytes_len,
+            tail_bytes=tail_bytes,
             min_seconds=min_sec,
             max_seconds=max_sec,
             silence_trigger_seconds=silence_trigger
@@ -189,6 +189,24 @@ class AudioManager:
             "live_text": self.live_stream_text,
             "acoustics": self.live_acoustics
         }
+
+    async def _run_live_transcribe_bg(self, sliding_window_bytes: bytes, enrolled_names: List[str]):
+        try:
+            live_txt = await asyncio.to_thread(
+                self.transcription.transcribe_live_stream,
+                sliding_window_bytes,
+                enrolled_names
+            )
+            if live_txt:
+                self.live_stream_text = live_txt
+        except Exception as e:
+            print(f"[AudioManager] Aviso transcripción en vivo: {e}")
+
+    def release_gpu_memory(self):
+        if not AUDITORIO_VRAM_FLUSH:
+            return
+        self.diarization.release_vram()
+        self.transcription.release_vram()
 
     async def _async_pipeline_task(
         self,
@@ -237,6 +255,7 @@ class AudioManager:
         dsp_metrics: dict
     ) -> dict:
         """Ejecuta Diarización + Asignación Húngara + Whisper + Alineación + Separación Bleed + LLM."""
+        t_total_0 = time.perf_counter()
         cfg = self.session_manager.get_config(session_id)
         filtrar_implicados = cfg.get("filtrar_implicados", False)
         diarizacion_activa = cfg.get("diarizacion_activa", True)
@@ -249,6 +268,7 @@ class AudioManager:
         # Reiniciar centroides volátiles de invitados por bloque si es reprocesamiento limpio
         self.pipeline_stage = f"Bloque {block_num}: Diarizando con PyAnnote 3.1 + WeSpeaker (Húngaro)"
         self.pipeline_progress = 40
+        t_diar_0 = time.perf_counter()
         if diarizacion_activa:
             speaker_segments = self.diarization.diarize(
                 wav_path,
@@ -271,17 +291,23 @@ class AudioManager:
                     "rms_dbfs": dsp_metrics["rms_dbfs"]
                 }
             }]
+        diar_ms = round((time.perf_counter() - t_diar_0) * 1000, 1)
+        self.release_gpu_memory()
 
         self.pipeline_stage = f"Bloque {block_num}: Transcribiendo con Faster-Whisper (ES)"
         self.pipeline_progress = 70
+        t_trans_0 = time.perf_counter()
         words = self.transcription.transcribe_block(
             wav_path,
             speaker_names=enrolled_names,
             custom_glossary=custom_glossary
         )
+        trans_ms = round((time.perf_counter() - t_trans_0) * 1000, 1)
+        self.release_gpu_memory()
 
         self.pipeline_stage = f"Bloque {block_num}: Alineación IoU y Separación TF-SoftMask"
         self.pipeline_progress = 85
+        t_align_0 = time.perf_counter()
         structured_dialogue = self.aligner.align(
             words,
             speaker_segments,
@@ -290,6 +316,7 @@ class AudioManager:
         overlaps = self.aligner.detect_overlaps(speaker_segments)
         overlaps = self._enrich_overlaps_with_bleed_separation(overlaps, clean_pcm_np)
         analytics = self.aligner.compute_speaker_analytics(structured_dialogue, overlaps)
+        align_ms = round((time.perf_counter() - t_align_0) * 1000, 1)
 
         datos_json = {
             "bloque": block_num,
@@ -303,6 +330,7 @@ class AudioManager:
 
         self.pipeline_stage = f"Bloque {block_num}: Generando Acta Forense Semántica"
         self.pipeline_progress = 95
+        t_llm_0 = time.perf_counter()
         if resumen_ollama_activo:
             resumen_md = self.llm.generate_block_minutes(
                 structured_dialogue,
@@ -313,6 +341,18 @@ class AudioManager:
             )
         else:
             resumen_md = f"# Acta - Bloque {block_num}\nResumen desactivado en la configuración de la sesión."
+        llm_ms = round((time.perf_counter() - t_llm_0) * 1000, 1)
+        total_ms = round((time.perf_counter() - t_total_0) * 1000, 1)
+
+        stage_timings = {
+            "dsp_ms": dsp_metrics.get("dsp_elapsed_ms", 0.0),
+            "diarization_ms": diar_ms,
+            "transcription_ms": trans_ms,
+            "alignment_ms": align_ms,
+            "llm_ms": llm_ms,
+            "total_ms": total_ms,
+        }
+        datos_json["stage_timings_ms"] = stage_timings
 
         with open(block_dir / "datos.json", "w", encoding="utf-8") as f:
             json.dump(datos_json, f, indent=2, ensure_ascii=False)
@@ -327,7 +367,8 @@ class AudioManager:
             "segmentos": len(structured_dialogue),
             "solapamientos": len(overlaps),
             "snr_db": dsp_metrics.get("snr_db", 0.0),
-            "snr_improvement_db": dsp_metrics.get("snr_improvement_db", 0.0)
+            "snr_improvement_db": dsp_metrics.get("snr_improvement_db", 0.0),
+            "stage_timings_ms": stage_timings,
         }
 
     def process_block_pipeline(

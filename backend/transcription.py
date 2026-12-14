@@ -1,13 +1,16 @@
 import os
+import threading
 import wave
 from pathlib import Path
 from typing import Dict, List, Optional
 import numpy as np
 from backend.config import (
+    AUDITORIO_LAZY_MODELS,
     CUDA_AVAILABLE,
     WHISPER_MODEL_NAME,
     WHISPER_COMPUTE_TYPE,
     WHISPER_TINY_DEVICE,
+    WHISPER_BEAM_SIZE,
     CONFIDENCE_WARNING_THRESHOLD,
     WHISPER_NO_SPEECH_THRESHOLD,
     WHISPER_LOG_PROB_THRESHOLD,
@@ -17,6 +20,8 @@ from backend.config import (
 class TranscriptionEngine:
     """
     Motor de Transcripción Forense Multi-Pasada con Faster-Whisper:
+    - Carga perezosa bajo demanda (no consume VRAM hasta transcribir).
+    - Protección Thread-Safe alrededor de CTranslate2 y recuperación automática ante CUDA OOM.
     - Inyección dinámica de contexto (Nombres de locutores registrados + Glosario técnico).
     - Context Carryover entre bloques de 10 minutos para continuidad semántica.
     - Escudo Anti-Alucinaciones (no_speech_threshold, compression_ratio_threshold, vad_filter).
@@ -25,23 +30,39 @@ class TranscriptionEngine:
     def __init__(self):
         self.heavy_model = None
         self.tiny_stream_model = None
+        self._heavy_checked = False
+        self._tiny_checked = False
+        self._heavy_lock = threading.Lock()
+        self._tiny_lock = threading.Lock()
         self.last_block_tail_context = ""
-        self._init_models()
+        if not AUDITORIO_LAZY_MODELS:
+            self._init_models()
 
     def _init_models(self):
+        self.ensure_heavy_model()
+        self.ensure_tiny_model()
+
+    def ensure_heavy_model(self):
+        if self._heavy_checked and self.heavy_model is not None:
+            return self.heavy_model
+        with self._heavy_lock:
+            if self._heavy_checked:
+                return self.heavy_model
+            self._heavy_checked = True
+            self._load_heavy_model()
+            return self.heavy_model
+
+    def _load_heavy_model(self, force_cpu: bool = False):
         try:
             from faster_whisper import WhisperModel
         except Exception as e:
             print(f"[TranscriptionEngine] No se pudo importar faster_whisper: {e}")
             self.heavy_model = None
-            self.tiny_stream_model = None
             return
 
         cpu_threads = min(8, os.cpu_count() or 4)
-
-        # Carga de modelo principal con fallback escalonado CUDA -> float16 -> CPU
         self.heavy_model = None
-        if CUDA_AVAILABLE:
+        if CUDA_AVAILABLE and not force_cpu:
             attempts = [
                 ("cuda", WHISPER_COMPUTE_TYPE),
                 ("cuda", "float16"),
@@ -63,18 +84,42 @@ class TranscriptionEngine:
             except Exception as e:
                 print(f"[TranscriptionEngine] Falló carga de '{WHISPER_MODEL_NAME}' en {dev} ({ctype}): {e}")
 
-        # Carga independiente del modelo tiny para subtítulos en vivo (0 MB VRAM por defecto en CPU)
-        tiny_compute = "int8_float16" if WHISPER_TINY_DEVICE == "cuda" else "int8"
+    def ensure_tiny_model(self):
+        if self._tiny_checked and self.tiny_stream_model is not None:
+            return self.tiny_stream_model
+        with self._tiny_lock:
+            if self._tiny_checked:
+                return self.tiny_stream_model
+            self._tiny_checked = True
+            try:
+                from faster_whisper import WhisperModel
+            except Exception as e:
+                print(f"[TranscriptionEngine] Aviso cargando stream 'tiny': {e}")
+                self.tiny_stream_model = None
+                return None
+
+            cpu_threads = min(8, os.cpu_count() or 4)
+            tiny_compute = "int8_float16" if (WHISPER_TINY_DEVICE == "cuda" and CUDA_AVAILABLE) else "int8"
+            tiny_dev = WHISPER_TINY_DEVICE if CUDA_AVAILABLE else "cpu"
+            try:
+                self.tiny_stream_model = WhisperModel(
+                    "tiny",
+                    device=tiny_dev,
+                    compute_type=tiny_compute,
+                    cpu_threads=min(4, cpu_threads)
+                )
+            except Exception as e:
+                print(f"[TranscriptionEngine] Aviso cargando stream 'tiny' en {tiny_dev}: {e}")
+                self.tiny_stream_model = None
+            return self.tiny_stream_model
+
+    def release_vram(self):
         try:
-            self.tiny_stream_model = WhisperModel(
-                "tiny",
-                device=WHISPER_TINY_DEVICE,
-                compute_type=tiny_compute,
-                cpu_threads=min(4, cpu_threads)
-            )
-        except Exception as e:
-            print(f"[TranscriptionEngine] Aviso cargando stream 'tiny' en {WHISPER_TINY_DEVICE}: {e}")
-            self.tiny_stream_model = None
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def build_dynamic_prompt(self, speaker_names: Optional[List[str]] = None, custom_glossary: str = "") -> str:
         """
@@ -95,28 +140,79 @@ class TranscriptionEngine:
         if not pcm_bytes or len(pcm_bytes) < 16000 * 2:
             return ""
 
-        if self.tiny_stream_model is not None:
+        model = self.ensure_tiny_model()
+        if model is not None:
             try:
                 audio_np = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
                 if float(np.sqrt(np.mean(audio_np ** 2))) < 0.008:
                     return ""
 
                 prompt = self.build_dynamic_prompt(speaker_names=speaker_names)
-                segments, _ = self.tiny_stream_model.transcribe(
-                    audio_np,
-                    language="es",
-                    task="transcribe",
-                    beam_size=1,
-                    initial_prompt=prompt,
-                    no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
-                    vad_filter=True
-                )
-                text = " ".join([seg.text.strip() for seg in segments]).strip()
+                with self._tiny_lock:
+                    segments, _ = model.transcribe(
+                        audio_np,
+                        language="es",
+                        task="transcribe",
+                        beam_size=1,
+                        initial_prompt=prompt,
+                        no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
+                        vad_filter=True
+                    )
+                    text = " ".join([seg.text.strip() for seg in segments]).strip()
                 return text
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[TranscriptionEngine] Error en stream en vivo: {e}")
 
         return ""
+
+    def _run_heavy_transcribe(self, wav_path: Path, initial_prompt: str) -> List[dict]:
+        words_list = []
+        segments, _ = self.heavy_model.transcribe(
+            str(wav_path),
+            language="es",
+            task="transcribe",
+            word_timestamps=True,
+            beam_size=max(1, WHISPER_BEAM_SIZE),
+            initial_prompt=initial_prompt,
+            condition_on_previous_text=True,
+            no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
+            log_prob_threshold=WHISPER_LOG_PROB_THRESHOLD,
+            compression_ratio_threshold=WHISPER_COMPRESSION_RATIO_THRESHOLD,
+            vad_filter=True,
+            vad_parameters=dict(min_silence_duration_ms=250, speech_pad_ms=150)
+        )
+
+        for segment in segments:
+            if hasattr(segment, "words") and segment.words:
+                for w in segment.words:
+                    word_str = w.word.strip()
+                    if not word_str:
+                        continue
+                    conf = round(float(w.probability), 2)
+                    is_dubious = conf < CONFIDENCE_WARNING_THRESHOLD
+                    words_list.append({
+                        "palabra": word_str,
+                        "inicio": round(float(w.start), 2),
+                        "fin": round(float(w.end), 2),
+                        "confianza": conf,
+                        "dudosa": is_dubious,
+                        "sugerencias": self._generate_phonetic_suggestions(word_str) if is_dubious else []
+                    })
+            else:
+                seg_words = segment.text.strip().split()
+                n = len(seg_words)
+                if n > 0:
+                    dur = (segment.end - segment.start) / n
+                    for i, sw in enumerate(seg_words):
+                        words_list.append({
+                            "palabra": sw,
+                            "inicio": round(segment.start + i * dur, 2),
+                            "fin": round(segment.start + (i + 1) * dur, 2),
+                            "confianza": 0.85,
+                            "dudosa": False,
+                            "sugerencias": []
+                        })
+        return words_list
 
     def transcribe_block(
         self,
@@ -125,68 +221,36 @@ class TranscriptionEngine:
         custom_glossary: str = ""
     ) -> List[dict]:
         """
-        Transcribe el bloque consolidado con word_timestamps=True, anti-alucinación y
-        sugerencias automáticas para palabras con confianza < 0.60.
+        Transcribe el bloque consolidado con word_timestamps=True, anti-alucinación,
+        recuperación ante OOM CUDA->CPU y sugerencias automáticas para confianza < 0.60.
         """
-        words_list = []
+        self.ensure_heavy_model()
+        if self.heavy_model is None:
+            return []
 
-        if self.heavy_model is not None:
+        initial_prompt = self.build_dynamic_prompt(speaker_names, custom_glossary)
+        words_list: List[dict] = []
+
+        with self._heavy_lock:
             try:
-                initial_prompt = self.build_dynamic_prompt(speaker_names, custom_glossary)
-                segments, _ = self.heavy_model.transcribe(
-                    str(wav_path),
-                    language="es",
-                    task="transcribe",
-                    word_timestamps=True,
-                    beam_size=5,
-                    initial_prompt=initial_prompt,
-                    condition_on_previous_text=True,
-                    no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
-                    log_prob_threshold=WHISPER_LOG_PROB_THRESHOLD,
-                    compression_ratio_threshold=WHISPER_COMPRESSION_RATIO_THRESHOLD,
-                    vad_filter=True,
-                    vad_parameters=dict(min_silence_duration_ms=250, speech_pad_ms=150)
-                )
+                words_list = self._run_heavy_transcribe(wav_path, initial_prompt)
+            except Exception as e:
+                err_txt = str(e).lower()
+                print(f"[TranscriptionEngine] Error transcribiendo bloque ({e}).")
+                if "out of memory" in err_txt or "cuda" in err_txt:
+                    self.release_vram()
+                    print("[TranscriptionEngine] Reintentando bloque en CPU int8 tras fallo CUDA...")
+                    self._load_heavy_model(force_cpu=True)
+                    if self.heavy_model is not None:
+                        try:
+                            words_list = self._run_heavy_transcribe(wav_path, initial_prompt)
+                        except Exception as e2:
+                            print(f"[TranscriptionEngine] Fallo en reintento CPU: {e2}")
+                            words_list = []
 
-                for segment in segments:
-                    if hasattr(segment, "words") and segment.words:
-                        for w in segment.words:
-                            word_str = w.word.strip()
-                            if not word_str:
-                                continue
-                            conf = round(float(w.probability), 2)
-                            is_dubious = conf < CONFIDENCE_WARNING_THRESHOLD
-                            words_list.append({
-                                "palabra": word_str,
-                                "inicio": round(float(w.start), 2),
-                                "fin": round(float(w.end), 2),
-                                "confianza": conf,
-                                "dudosa": is_dubious,
-                                "sugerencias": self._generate_phonetic_suggestions(word_str) if is_dubious else []
-                            })
-                    else:
-                        seg_words = segment.text.strip().split()
-                        n = len(seg_words)
-                        if n > 0:
-                            dur = (segment.end - segment.start) / n
-                            for i, sw in enumerate(seg_words):
-                                words_list.append({
-                                    "palabra": sw,
-                                    "inicio": round(segment.start + i * dur, 2),
-                                    "fin": round(segment.start + (i + 1) * dur, 2),
-                                    "confianza": 0.85,
-                                    "dudosa": False,
-                                    "sugerencias": []
-                                })
-
-                # Actualizar Context Carryover con las últimas 25 palabras para el próximo bloque
-                if words_list:
-                    tail_words = [w["palabra"] for w in words_list[-25:]]
-                    self.last_block_tail_context = " ".join(tail_words)
-
-                return words_list
-            except Exception:
-                words_list = []
+        if words_list:
+            tail_words = [w["palabra"] for w in words_list[-25:]]
+            self.last_block_tail_context = " ".join(tail_words)
 
         return words_list
 
