@@ -4,13 +4,15 @@
 
 # 🎙️ Auditorio Forensic AI v3.0 — Plataforma Forense On-Premise & Cadena de Custodia
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&style=for-the-badge)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite%20WAL-009688?logo=fastapi&logoColor=white&style=for-the-badge)](https://fastapi.tiangolo.com/) [![React](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-2563EB?logo=react&logoColor=white&style=for-the-badge)](https://react.dev/) [![Faster-Whisper](https://img.shields.io/badge/ASR-Faster--Whisper-6366F1?style=for-the-badge)](https://github.com/SYSTRAN/faster-whisper) [![PyAnnote](https://img.shields.io/badge/Biometr%C3%ADa-PyAnnote%203.1%20%2B%20H%C3%BAngaro-EC4899?style=for-the-badge)](https://github.com/pyannote/pyannote-audio) [![Custody](https://img.shields.io/badge/Custodia-SHA--256%20Inmutable-10B981?style=for-the-badge)](backend/custody_store.py)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render%20Online-00E5FF?logo=render&logoColor=black&style=for-the-badge)](https://auditorio-forensic-showcase.onrender.com) [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&style=for-the-badge)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite%20WAL-009688?logo=fastapi&logoColor=white&style=for-the-badge)](https://fastapi.tiangolo.com/) [![React](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-2563EB?logo=react&logoColor=white&style=for-the-badge)](https://react.dev/) [![Faster-Whisper](https://img.shields.io/badge/ASR-Faster--Whisper-6366F1?style=for-the-badge)](https://github.com/SYSTRAN/faster-whisper) [![PyAnnote](https://img.shields.io/badge/Biometr%C3%ADa-PyAnnote%203.1%20%2B%20H%C3%BAngaro-EC4899?style=for-the-badge)](https://github.com/pyannote/pyannote-audio) [![Custody](https://img.shields.io/badge/Custodia-SHA--256%20Inmutable-10B981?style=for-the-badge)](backend/custody_store.py)
 
 </div>
 
 ---
 
 ### 🌟 Propuesta Comercial & Problema que Resuelve
+
+🌐 **Demo Interactiva en Vivo:** [https://auditorio-forensic-showcase.onrender.com](https://auditorio-forensic-showcase.onrender.com)
 
 Estudios jurídicos, concejos municipales, universidades, fiscalías y comités médicos **no pueden subir grabaciones confidenciales a APIs en la nube**; sin embargo, los transcriptores locales tradicionales colapsan frente a **ruido ambiental**, **solapamiento entre micrófonos (*Audio Bleed*)**, **alteraciones post-cierre** y **saturas de VRAM**.
 
